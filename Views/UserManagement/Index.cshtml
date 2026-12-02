@@ -31,6 +31,7 @@
                         <tr>
                             <th>Username</th>
                             <th>Display Name</th>
+			    <th>Country</th>
                             <th>Assigned Roles</th>
                             <th>Status</th>
                             <th>Date Created</th>
@@ -47,11 +48,16 @@
                                 <tr>
                                     <td>@user.Username</td>
 
-                                    <td>@user.DisplayName</td>
+                                        {<td>@user.DisplayName</td>
 
-                                    <td>
-                                        @if (user.Roles != null && user.Roles.Any())
-                                        {
+<td>
+    @(string.IsNullOrWhiteSpace(user.CountryCode)
+        ? "Not assigned"
+        : user.CountryCode)
+</td>
+
+<td>
+    @if (user.Roles != null && user.Roles.Any())
                                             foreach (var role in user.Roles)
                                             {
                                                 <span class="badge bg-info text-dark me-1">

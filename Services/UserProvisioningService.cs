@@ -42,6 +42,7 @@ public sealed class UserProvisioningService
     {
         var username = request.Username.Trim().ToLowerInvariant();
         var displayName = request.DisplayName.Trim();
+	var countryCode = request.CountryCode.Trim().ToUpperInvariant();
 
         if (username.Contains('\\') ||
             username.Contains('@') ||
@@ -147,6 +148,7 @@ public sealed class UserProvisioningService
                     (
                         WINDOWS_USERNAME,
                         DISPLAY_NAME,
+			COUNTRY_CODE,
                         IS_ACTIVE,
                         CREATED_BY
                     )
@@ -154,6 +156,7 @@ public sealed class UserProvisioningService
                     (
                         :Username,
                         :DisplayName,
+			:CountryCode,
                         'Y',
                         :CreatedBy
                     )
@@ -168,6 +171,11 @@ public sealed class UserProvisioningService
                     "DisplayName",
                     OracleDbType.Varchar2
                 ).Value = displayName;
+
+		insertCommand.Parameters.Add(
+                    "CountryCode",
+                    OracleDbType.Varchar2
+		).Value = countryCode;
 
                 insertCommand.Parameters.Add(
                     "CreatedBy",
@@ -309,7 +317,8 @@ transaction.Commit();
     public async Task<UserDetailsResponse?> GetUserAsync(
     string username,
     CancellationToken cancellationToken = default)
-{
+   {
+
     username = username.Trim().ToLowerInvariant();
 
     if (string.IsNullOrWhiteSpace(username) ||
@@ -328,6 +337,7 @@ transaction.Commit();
     long userId;
     string displayName;
     string storedUsername;
+    string countryCode;
     bool isActive;
     DateTime createdAt;
     DateTime? lastLoginDate;
@@ -341,6 +351,7 @@ transaction.Commit();
                 USER_ID,
                 WINDOWS_USERNAME,
                 DISPLAY_NAME,
+                COUNTRY_CODE,
                 IS_ACTIVE,
                 CREATED_AT,
                 LAST_LOGIN_DATE
@@ -365,7 +376,9 @@ transaction.Commit();
         displayName = reader["DISPLAY_NAME"] == DBNull.Value
             ? string.Empty
             : reader["DISPLAY_NAME"].ToString()!;
-
+        countryCode = reader["COUNTRY_CODE"] == DBNull.Value
+            ? string.Empty
+            : reader["COUNTRY_CODE"].ToString()!;
         isActive = reader["IS_ACTIVE"].ToString() == "Y";
 
         createdAt = Convert.ToDateTime(reader["CREATED_AT"]);
@@ -408,6 +421,7 @@ transaction.Commit();
         UserId = userId,
         Username = storedUsername,
         DisplayName = displayName,
+	CountryCode = countryCode,
         IsActive = isActive,
         Roles = roles,
         CreatedAt = createdAt,
@@ -433,6 +447,7 @@ public async Task<List<UserDetailsResponse>> GetAllUsersAsync(
             U.USER_ID,
             U.WINDOWS_USERNAME,
             U.DISPLAY_NAME,
+	    U.COUNTRY_CODE,
             U.IS_ACTIVE,
             U.CREATED_AT,
             U.LAST_LOGIN_DATE,
@@ -460,6 +475,9 @@ public async Task<List<UserDetailsResponse>> GetAllUsersAsync(
                 DisplayName = reader["DISPLAY_NAME"] == DBNull.Value
                     ? string.Empty
                     : reader["DISPLAY_NAME"].ToString()!,
+		CountryCode = reader["COUNTRY_CODE"] == DBNull.Value
+                    ? string.Empty
+                    : reader["COUNTRY_CODE"].ToString()!,
                 IsActive = reader["IS_ACTIVE"].ToString() == "Y",
                 CreatedAt = Convert.ToDateTime(reader["CREATED_AT"]),
                 LastLoginDate = reader["LAST_LOGIN_DATE"] == DBNull.Value
@@ -488,6 +506,8 @@ public async Task<bool> UpdateUserAsync(
 {
     username = username.Trim().ToLowerInvariant();
     var displayName = request.DisplayName.Trim();
+
+    var countryCode = request.CountryCode.Trim().ToUpperInvariant();
 
     if (string.IsNullOrWhiteSpace(username) ||
         username.Contains('\\') ||
@@ -555,6 +575,7 @@ using (var userIdCommand = connection.CreateCommand())
             UPDATE {_schema}.APP_USERS
             SET
                 DISPLAY_NAME = :DisplayName,
+                COUNTRY_CODE = :CountryCode,
                 UPDATED_BY = :UpdatedBy,
                 UPDATED_AT = SYSTIMESTAMP
             WHERE UPPER(TRIM(WINDOWS_USERNAME)) = UPPER(:Username)";
@@ -562,6 +583,9 @@ using (var userIdCommand = connection.CreateCommand())
         command.Parameters.Add(
             "DisplayName",
             OracleDbType.Varchar2).Value = displayName;
+        command.Parameters.Add(
+            "CountryCode",
+            OracleDbType.Varchar2, 2).Value = countryCode;
 
         command.Parameters.Add(
             "UpdatedBy",
@@ -744,7 +768,8 @@ using (var userIdCommand = connection.CreateCommand())
                 DISABLED_DATE = SYSTIMESTAMP,
                 DISABLED_REASON = :Reason,
                 UPDATED_BY = :UpdatedBy,
-                UPDATED_AT = SYSTIMESTAMP
+                UPDATED_AT = SYSTIMESTAMP,
+		AUTH_VERSION = AUTH_VERSION + 1
             WHERE UPPER(TRIM(WINDOWS_USERNAME)) = UPPER(:Username)
               AND IS_ACTIVE = 'Y'";
 
@@ -933,7 +958,8 @@ if (result == null || result == DBNull.Value)
                 DISABLED_DATE = NULL,
                 DISABLED_REASON = NULL,
                 UPDATED_BY = :UpdatedBy,
-                UPDATED_AT = SYSTIMESTAMP
+                UPDATED_AT = SYSTIMESTAMP,
+		AUTH_VERSION = AUTH_VERSION + 1
             WHERE UPPER(TRIM(WINDOWS_USERNAME)) = UPPER(:Username)
               AND IS_ACTIVE = 'N'";
 
@@ -1524,6 +1550,33 @@ async Task<string> RejectAssignmentAsync(
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
+
+
+        // Invalidate existing sessions after a successful role assignment.
+using (var versionCommand = connection.CreateCommand())
+{
+    versionCommand.Transaction = transaction;
+    versionCommand.BindByName = true;
+
+    versionCommand.CommandText = $@"
+        UPDATE {_schema}.APP_USERS
+        SET AUTH_VERSION = AUTH_VERSION + 1
+        WHERE USER_ID = :UserId";
+
+    versionCommand.Parameters.Add(
+        "UserId",
+        OracleDbType.Int64).Value = userId;
+
+    var rowsUpdated = await versionCommand.ExecuteNonQueryAsync(
+        cancellationToken);
+
+    if (rowsUpdated != 1)
+    {
+        throw new InvalidOperationException(
+            $"Could not update authentication version for user {username}.");
+    }
+}
+
         // 7. Record the assignment in the same transaction.
         using (var command = connection.CreateCommand())
         {
@@ -1844,6 +1897,32 @@ async Task<string> RejectRemovalAsync(
 
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+
+
+        // Invalidate existing sessions after a successful role removal.
+using (var versionCommand = connection.CreateCommand())
+{
+    versionCommand.Transaction = transaction;
+    versionCommand.BindByName = true;
+
+    versionCommand.CommandText = $@"
+        UPDATE {_schema}.APP_USERS
+        SET AUTH_VERSION = AUTH_VERSION + 1
+        WHERE USER_ID = :UserId";
+
+    versionCommand.Parameters.Add(
+        "UserId",
+        OracleDbType.Int64).Value = userId;
+
+    var rowsUpdated = await versionCommand.ExecuteNonQueryAsync(
+        cancellationToken);
+
+    if (rowsUpdated != 1)
+    {
+        throw new InvalidOperationException(
+            $"Could not update authentication version for user {username}.");
+    }
+}
 
 	        // Record successful role removal in the audit log.
         using (var auditCommand = connection.CreateCommand())

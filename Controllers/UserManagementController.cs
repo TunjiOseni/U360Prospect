@@ -11,10 +11,15 @@ public class UserManagementController : Controller
 {
     private readonly UserProvisioningService _userService;
 
-    public UserManagementController(UserProvisioningService userService)
-    {
-        _userService = userService;
-    }
+    private readonly ILogger<UserManagementController> _logger;
+
+public UserManagementController(
+    UserProvisioningService userService,
+    ILogger<UserManagementController> logger)
+{
+    _userService = userService;
+    _logger = logger;
+}
 
     public async Task<IActionResult> Index(
         CancellationToken cancellationToken)
@@ -40,9 +45,10 @@ public async Task<IActionResult> Edit(
     ViewBag.Username = user.Username;
 
     return View(new UpdateUserRequest
-    {
-        DisplayName = user.DisplayName
-    });
+{
+    DisplayName = user.DisplayName,
+    CountryCode = user.CountryCode
+});
 }
 
 
@@ -434,11 +440,17 @@ public async Task<IActionResult> RemoveRole(
                 break;
         }
     }
-    catch (Exception)
-    {
-        TempData["ErrorMessage"] =
-            "Unable to remove the role. Please try again.";
-    }
+    catch (Exception ex)
+{
+    _logger.LogError(
+        ex,
+        "Failed to remove role {RoleName} from user {Username}.",
+        roleName,
+        user.Username);
+
+    TempData["ErrorMessage"] =
+        "Unable to remove the role. Please check the application logs.";
+}
 
     return RedirectToAction(nameof(Details), new { id });
 }

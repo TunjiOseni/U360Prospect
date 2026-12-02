@@ -5,6 +5,7 @@ using U360Prospect.Repositories;
 using Microsoft.AspNetCore.Authorization;
 using U360Prospect.ViewModels;
 using U360Prospect.Services;
+using U360Prospect.Models.Api;
 
 namespace U360Prospect.Controllers;
 
@@ -47,7 +48,30 @@ public ProspectController(
     string sortDirection = "asc")
 
     {
-        var result = await _prospectRepository.GetAllAsync(
+     // Load the authenticated user's application profile.
+var appUser = await GetCurrentAppUserAsync();
+
+if (appUser == null || !appUser.IsActive)
+{
+    return Forbid();
+}
+
+var isAdmin = appUser.Roles.Any(
+    role => string.Equals(
+        role,
+        "ADMIN",
+        StringComparison.OrdinalIgnoreCase));
+
+// Non-admin users must have a country assignment.
+if (!isAdmin &&
+    string.IsNullOrWhiteSpace(appUser.CountryCode))
+{
+    return Forbid();
+}
+
+var assignedCountryCode =
+    appUser.CountryCode.Trim().ToUpperInvariant();
+     var result = await _prospectRepository.GetAllAsync(
      searchTerm: searchTerm,
      country: country,
      region: region,
@@ -56,8 +80,11 @@ public ProspectController(
      industry: industry,
      pageNumber: pageNumber,
      pageSize: pageSize,
-         sortColumn: sortColumn,
-     sortDirection: sortDirection);
+     sortColumn: sortColumn,
+     sortDirection: sortDirection,
+     assignedCountryCode: assignedCountryCode,
+     isAdmin: isAdmin
+     );
 
         ViewBag.SearchTerm = searchTerm;
         ViewBag.Country = country;
@@ -80,6 +107,9 @@ public ProspectController(
 
 	ViewBag.Industries =
            await _prospectRepository.GetIndustriesAsync();
+
+	ViewBag.UploadBatches =
+           await _prospectRepository.GetUploadBatchesAsync();
 
         return View(result);
     }
@@ -150,8 +180,30 @@ public ProspectController(
         if (string.IsNullOrWhiteSpace(id))
             return NotFound();
 
-        var prospect =
-            await _prospectRepository.GetByIdAsync(id);
+	var appUser = await GetCurrentAppUserAsync();
+
+if (appUser == null || !appUser.IsActive)
+    return Forbid();
+
+        var isAdmin = appUser.Roles.Any(
+            role => string.Equals(
+        role,
+        "ADMIN",
+        StringComparison.OrdinalIgnoreCase));
+
+        if (!isAdmin &&
+        string.IsNullOrWhiteSpace(appUser.CountryCode))
+        {
+               return Forbid();
+        }
+
+        var assignedCountryCode =
+             appUser.CountryCode.Trim().ToUpperInvariant();
+
+        var prospect = await _prospectRepository.GetByIdAsync(
+        id,
+         assignedCountryCode: assignedCountryCode,
+         isAdmin: isAdmin);
 
         if (prospect == null)
             return NotFound();
@@ -395,6 +447,7 @@ public async Task<IActionResult> Download(
         "Country",
         "Company Name",
         "Prospect Name",
+	"Contact Person",
         "Prospect Type",
 	"Industry",
         "Address",
@@ -421,86 +474,57 @@ public async Task<IActionResult> Download(
             .Style.Font.Bold = true;
     }
 
-    for (int row = 0; row < prospects.Count; row++)
+for (int row = 0; row < prospects.Count; row++)
+{
+    var prospect = prospects[row];
+    int excelRow = row + 2;
+
+    worksheet.Cell(excelRow, 1).Value = prospect.Country;
+    worksheet.Cell(excelRow, 2).Value = prospect.CompanyName;
+    worksheet.Cell(excelRow, 3).Value = prospect.ProspectName;
+    worksheet.Cell(excelRow, 4).Value = prospect.ContactPerson;
+    worksheet.Cell(excelRow, 5).Value = prospect.ProspectType;
+    worksheet.Cell(excelRow, 6).Value = prospect.Industry;
+    worksheet.Cell(excelRow, 7).Value = prospect.Address;
+    worksheet.Cell(excelRow, 8).Value = prospect.State;
+    worksheet.Cell(excelRow, 9).Value = prospect.Region;
+    worksheet.Cell(excelRow, 10).Value = prospect.Phone;
+    worksheet.Cell(excelRow, 11).Value = prospect.Email;
+    worksheet.Cell(excelRow, 12).Value = prospect.UbaCustomer;
+    worksheet.Cell(excelRow, 13).Value = prospect.MarketedBy;
+
+    if (prospect.MarketedDate.HasValue)
     {
-        var prospect = prospects[row];
+        worksheet.Cell(excelRow, 14).Value =
+            prospect.MarketedDate.Value;
 
-        worksheet.Cell(row + 2, 1).Value =
-            prospect.Country;
-
-        worksheet.Cell(row + 2, 2).Value =
-            prospect.CompanyName;
-
-        worksheet.Cell(row + 2, 3).Value =
-            prospect.ProspectName;
-
-        worksheet.Cell(row + 2, 4).Value =
-            prospect.ProspectType;
-
-	worksheet.Cell(row + 2, 5).Value =
-            prospect.Industry;
-
-        worksheet.Cell(row + 2, 6).Value =
-            prospect.Address;
-
-        worksheet.Cell(row + 2, 7).Value =
-            prospect.State;
-
-        worksheet.Cell(row + 2, 8).Value =
-            prospect.Region;
-
-        worksheet.Cell(row + 2, 9).Value =
-            prospect.Phone;
-
-        worksheet.Cell(row + 2, 10).Value =
-            prospect.Email;
-
-        worksheet.Cell(row + 2, 11).Value =
-            prospect.UbaCustomer;
-
-        worksheet.Cell(row + 2, 12).Value =
-            prospect.MarketedBy;
-
-        if (prospect.MarketedDate.HasValue)
-        {
-            worksheet.Cell(row + 2, 13).Value =
-                prospect.MarketedDate.Value;
-
-            worksheet.Cell(row + 2, 13)
-                .Style.DateFormat.Format =
-                "dd-MMM-yyyy";
-        }
-
-        worksheet.Cell(row + 2, 14).Value =
-            prospect.BranchId;
-
-        worksheet.Cell(row + 2, 15).Value =
-            prospect.AcquisitionStatus;
-
-        if (prospect.UploadedDate.HasValue)
-        {
-            worksheet.Cell(row + 2, 16).Value =
-                prospect.UploadedDate.Value;
-
-            worksheet.Cell(row + 2, 16)
-                .Style.DateFormat.Format =
-                "dd-MMM-yyyy";
-        }
-
-        if (prospect.ConvertedDate.HasValue)
-        {
-            worksheet.Cell(row + 2, 17).Value =
-                prospect.ConvertedDate.Value;
-
-            worksheet.Cell(row + 2, 17)
-                .Style.DateFormat.Format =
-                "dd-MMM-yyyy";
-        }
-
-        worksheet.Cell(row + 2, 18).Value =
-            prospect.Remarks;
+        worksheet.Cell(excelRow, 14)
+            .Style.DateFormat.Format = "dd-MMM-yyyy";
     }
 
+    worksheet.Cell(excelRow, 15).Value = prospect.BranchId;
+    worksheet.Cell(excelRow, 16).Value = prospect.AcquisitionStatus;
+
+    if (prospect.UploadedDate.HasValue)
+    {
+        worksheet.Cell(excelRow, 17).Value =
+            prospect.UploadedDate.Value;
+
+        worksheet.Cell(excelRow, 17)
+            .Style.DateFormat.Format = "dd-MMM-yyyy";
+    }
+
+    if (prospect.ConvertedDate.HasValue)
+    {
+        worksheet.Cell(excelRow, 18).Value =
+            prospect.ConvertedDate.Value;
+
+        worksheet.Cell(excelRow, 18)
+            .Style.DateFormat.Format = "dd-MMM-yyyy";
+    }
+
+    worksheet.Cell(excelRow, 19).Value = prospect.Remarks;
+}
     worksheet.Columns().AdjustToContents();
 
     using var stream = new MemoryStream();
@@ -767,6 +791,7 @@ public IActionResult Upload()
                     Country = countryCode,
                     CompanyName = companyName,
                     ProspectName = prospectName,
+                    ContactPerson = ReadText(row, "CONTACTPERSON"),
                     ProspectType = prospectType,
 		    Funded = "No",
                     Address = ReadText(row, "ADDRESS"),
@@ -798,22 +823,52 @@ public IActionResult Upload()
                 return RedirectToAction(nameof(Index));
             }
 
-            var (inserted, skipped) =
-                await _prospectRepository.BulkAddAsync(prospects);
+    var uploadedBy = User.Identity?.Name ?? "UNKNOWN";
 
-	    await RecordUploadAuditAsync(
+var batchId = await _prospectRepository.CreateUploadBatchAsync(
+    file.FileName,
+    uploadedBy,
+    prospects.Count);
+
+var stageRows = prospects.Select(p => new ProspectUploadStage
+{
+    BatchId = batchId,
+    Country = p.Country,
+    CompanyName = p.CompanyName,
+    ProspectName = p.ProspectName,
+    ContactPerson = p.ContactPerson,
+    ProspectType = p.ProspectType,
+    Industry = p.Industry,
+    Address = p.Address,
+    State = p.State,
+    Region = p.Region,
+    Phone = p.Phone,
+    Email = p.Email,
+    Remarks = p.Remarks,
+    BranchId = p.BranchId,
+    Funded = p.Funded,
+    MarketedBy = p.MarketedBy,
+    MarketedDate = p.MarketedDate,
+    AcquisitionStatus = p.AcquisitionStatus,
+}).ToList();
+
+var staged = await _prospectRepository.InsertUploadStageRowsAsync(
+    batchId,
+    stageRows);
+
+
+    await RecordUploadAuditAsync(
     "SUCCESS",
-    $"Inserted: {inserted}; Skipped: {skipped}; " +
+    $"Batch ID: {batchId}; Staged rows: {staged}; " +
     $"Default country: {normalizedDefaultCountry}; " +
     $"Rows processed: {prospects.Count}.",
     file.FileName);
 
-            TempData["UploadMessage"] =
-                $"Upload completed. {inserted:N0} record(s) inserted; " +
-                $"{skipped:N0} duplicate record(s) skipped.";
-        }
+    TempData["UploadMessage"] =
+    $"Upload received. Batch {batchId} created with " +
+    $"{staged:N0} row(s) awaiting validation.";
 
-
+    }
 
 	catch (InvalidDataException ex)
 {
@@ -841,7 +896,92 @@ catch (Exception ex)
         return RedirectToAction(nameof(Index));
     }
 
-    // =========================================================
+
+[HttpPost]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> ValidateUploadBatch(long batchId)
+{
+    try
+    {
+        var (valid, existing, errors) =
+            await _prospectRepository.ValidateUploadBatchAsync(batchId);
+
+        TempData["UploadMessage"] =
+            $"Batch {batchId} validated. " +
+            $"Valid: {valid:N0}; Existing customers: {existing:N0}; " +
+            $"Errors: {errors:N0}.";
+    }
+    catch (Exception ex)
+    {
+        _logger.LogError(
+            ex,
+            "Failed to validate prospect upload batch {BatchId}.",
+            batchId);
+
+        TempData["UploadMessage"] =
+            "Batch validation failed. Check the application log.";
+    }
+
+    return RedirectToAction(nameof(Index));
+}
+
+
+[HttpPost]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> TransferUploadBatch(long batchId)
+{
+    if (!User.IsInRole("ADMIN"))
+        return Forbid();
+
+    try
+    {
+        var (transferred, duplicates) =
+            await _prospectRepository.TransferValidUploadBatchAsync(batchId);
+
+	await RecordBatchTransferAuditAsync(
+              batchId,
+           "SUCCESS",
+            $"Transferred: {transferred}; Duplicates skipped: {duplicates}.");
+
+        TempData["UploadMessage"] =
+            $"Batch {batchId} transfer completed. " +
+            $"Transferred: {transferred:N0}; " +
+            $"Duplicates skipped: {duplicates:N0}.";
+    }
+    catch (Exception ex)
+    {
+        _logger.LogError(
+            ex,
+            "Failed to transfer prospect upload batch {BatchId}.",
+            batchId);
+
+	await RecordBatchTransferAuditAsync(
+            batchId,
+            "FAILURE",
+            $"Transfer failed: {ex.GetType().Name}");
+
+        TempData["UploadMessage"] =
+            "Batch transfer failed. Check the application log.";
+    }
+
+    return RedirectToAction(nameof(Index));
+}
+
+[HttpGet]
+public async Task<IActionResult> ReviewUploadBatch(long batchId)
+{
+    if (!User.IsInRole("ADMIN"))
+        return Forbid();
+
+    var rows = await _prospectRepository.GetUploadStageRowsAsync(batchId);
+
+    ViewBag.BatchId = batchId;
+
+    return View(rows);
+}
+
+
+// =========================================================
 // UPLOAD AUDIT HELPER
 // =========================================================
 private async Task RecordUploadAuditAsync(
@@ -875,6 +1015,40 @@ private async Task RecordUploadAuditAsync(
         _logger.LogError(
             auditEx,
             "Failed to record prospect upload audit event.");
+    }
+}
+
+// =========================================================
+// BATCH TRANSFER AUDIT HELPER
+// =========================================================
+private async Task RecordBatchTransferAuditAsync(
+    long batchId,
+    string outcome,
+    string details)
+{
+    try
+    {
+        var actor = User.Identity?.Name;
+
+        if (string.IsNullOrWhiteSpace(actor))
+            actor = "UNKNOWN";
+
+        await _auditService.LogAuditAsync(
+            actor: actor,
+            action: "TRANSFER",
+            outcome: outcome,
+            entityType: "PROSPECT_UPLOAD_BATCH",
+            entityId: batchId.ToString(),
+            details: details,
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken: HttpContext.RequestAborted);
+    }
+    catch (Exception auditEx)
+    {
+        _logger.LogError(
+            auditEx,
+            "Failed to record transfer audit for batch {BatchId}.",
+            batchId);
     }
 }
 
@@ -934,4 +1108,35 @@ private async Task RecordDownloadAuditAsync(
                 $"Oracle connection failed: {ex.Message}");
         }
     }
+
+private async Task<UserDetailsResponse?> GetCurrentAppUserAsync()
+{
+    var identityName = User.Identity?.Name;
+
+    if (string.IsNullOrWhiteSpace(identityName))
+        return null;
+
+    var username = identityName.Trim();
+
+    // Handle DOMAIN\username
+    var domainSeparator = username.LastIndexOf('\\');
+
+    if (domainSeparator >= 0)
+    {
+        username = username[(domainSeparator + 1)..];
+    }
+
+    // Handle username@domain
+    var atSeparator = username.IndexOf('@');
+
+    if (atSeparator >= 0)
+    {
+        username = username[..atSeparator];
+    }
+
+    if (string.IsNullOrWhiteSpace(username))
+        return null;
+
+    return await _auditService.GetUserAsync(username);
+}
 }

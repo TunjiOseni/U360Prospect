@@ -1,0 +1,75 @@
+@model List<U360Prospect.Models.ProspectUploadStage>
+
+@{
+    ViewData["Title"] = $"Review Upload Batch {ViewBag.BatchId}";
+}
+
+<div class="container-fluid">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <div>
+            <h2>Review Upload Batch</h2>
+            <p class="text-muted mb-0">
+                Batch ID: @ViewBag.BatchId
+            </p>
+        </div>
+
+        <a asp-action="Index" class="btn btn-secondary">
+            Back to Prospects
+        </a>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            @if (Model == null || !Model.Any())
+            {
+                <div class="alert alert-info mb-0">
+                    No staged records were found for this batch.
+                </div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-bordered table-striped table-sm">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Company</th>
+                                <th>Prospect Name</th>
+                                <th>Type</th>
+                                <th>Country</th>
+                                <th>Industry</th>
+                                <th>Contact Person</th>
+                                <th>Email</th>
+                                <th>Phone</th>
+                                <th>Validation Status</th>
+                                <th>Matched Account</th>
+                                <th>Validation Message</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in Model)
+                            {
+                                <tr>
+                                    <td>@row.CompanyName</td>
+                                    <td>@row.ProspectName</td>
+                                    <td>@row.ProspectType</td>
+                                    <td>@row.Country</td>
+                                    <td>@row.Industry</td>
+                                    <td>@row.ContactPerson</td>
+                                    <td>@row.Email</td>
+                                    <td>@row.Phone</td>
+                                    <td>
+                                        <span class="badge bg-secondary">
+                                            @row.ValidationStatus
+                                        </span>
+                                    </td>
+                                    <td>@row.MatchedAccountName</td>
+                                    <td>@row.ValidationMessage</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>

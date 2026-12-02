@@ -4,8 +4,8 @@ using System.ComponentModel.DataAnnotations;
 
 public class Prospect
 {
-    // Used internally for Edit/Delete.
-    // This is Oracle ROWID, not displayed to the user.
+    // Stable database-generated PROSPECT_ID.
+    // Kept as a string for MVC route and form compatibility.
     public string? Id { get; set; }
 
     [Required(ErrorMessage = "Country is required")]
@@ -15,6 +15,9 @@ public class Prospect
     [Required(ErrorMessage = "Company Name is required")]
     [Display(Name = "Company Name")]
     public string CompanyName { get; set; } = string.Empty;
+
+    [Display(Name = "Contact Person")]
+    public string? ContactPerson { get; set; }
 
     [Required(ErrorMessage = "Prospect Name is required")]
     [Display(Name = "Prospect Name")]

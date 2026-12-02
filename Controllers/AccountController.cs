@@ -40,14 +40,9 @@ public AccountController(
 public IActionResult Login(string? returnUrl = null)
 {
     // Production authentication must go through Okta SAML.
-    if (_environment.IsProduction())
-    {
-        return RedirectToAction(
-            nameof(OktaLogin),
-            new { returnUrl });
-    }
-
     ViewData["ReturnUrl"] = returnUrl;
+    ViewData["UseOktaOnly"] = _environment.IsProduction();
+
     return View("~/Views/Login.cshtml");
 }
 
@@ -203,11 +198,11 @@ if (!validCredentials)
 // Every login path, including the local Development bypass,
 // must have valid application access in Oracle.
 
-var roles = await _authorization.GetRolesAndRecordLoginAsync(
+var loginResult = await _authorization.GetRolesAndRecordLoginAsync(
     username,
     cancellationToken);
 
-if (roles.Count == 0)
+if (loginResult == null || loginResult.Roles.Count == 0)
 {
     _logger.LogWarning(
         "Login rejected: Oracle authorization failed for {Username}.",
@@ -239,20 +234,27 @@ if (roles.Count == 0)
 
 // 4. Create the authenticated identity only after all
             // three verification steps have succeeded.
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.Name, username),
 
-                // Prevent AppRoleService from performing a redundant
-                // role lookup for this already-verified cookie identity.
-                new("AppRolesLoaded", "true")
-            };
+           var claims = new List<Claim>
+{
+    new(ClaimTypes.Name, username),
 
-            foreach (var role in roles.Distinct(
-                         StringComparer.OrdinalIgnoreCase))
-            {
-                claims.Add(new Claim(ClaimTypes.Role, role));
-            }
+    // Prevent redundant role lookup.
+    new("AppRolesLoaded", "true"),
+
+    // Used to invalidate cookies after authorization changes.
+    new(
+        "AuthVersion",
+        loginResult.AuthVersion.ToString(
+            System.Globalization.CultureInfo.InvariantCulture))
+};
+
+foreach (var role in loginResult.Roles.Distinct(
+             StringComparer.OrdinalIgnoreCase))
+{
+    claims.Add(new Claim(ClaimTypes.Role, role));
+}
+
 
             var identity = new ClaimsIdentity(
                 claims,

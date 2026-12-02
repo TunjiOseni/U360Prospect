@@ -63,55 +63,79 @@
             Prospect &amp; Customer Acquisition Management
         </div>
 
-        <h5 class="mb-3">Sign in with your UBA Login Details  </h5>
+       @if (ViewData["UseOktaOnly"] is bool useOktaOnly && useOktaOnly)
+{
+    <h5 class="mb-3 text-center">You have been signed out</h5>
 
-        <div asp-validation-summary="ModelOnly"
-             class="text-danger mb-3"></div>
+    <p class="text-muted text-center mb-4">
+        Sign in again using your corporate Okta account.
+    </p>
 
-        <form asp-controller="Account"
-              asp-action="Login"
-              method="post">
+    <a asp-controller="Account"
+       asp-action="OktaLogin"
+       asp-route-returnUrl="@ViewData["ReturnUrl"]"
+       class="btn btn-outline-dark w-100">
+        Sign in with Okta
+    </a>
+}
+else
+{
+    <h5 class="mb-3">Sign in with your UBA Login Details</h5>
 
-            @Html.AntiForgeryToken()
+    <div asp-validation-summary="ModelOnly"
+         class="text-danger mb-3"></div>
 
-            <div class="mb-3">
-                <label asp-for="Username" class="form-label"></label>
-                <input asp-for="Username"
-                       class="form-control"
-                       autocomplete="username"
-                       placeholder="Enter your username" />
-                <span asp-validation-for="Username"
-                      class="text-danger"></span>
-            </div>
+    <form asp-controller="Account"
+          asp-action="Login"
+          method="post">
 
-            <div class="mb-3">
-                <label asp-for="Password" class="form-label"></label>
-                <input asp-for="Password"
-                       class="form-control"
-                       autocomplete="current-password"
-                       placeholder="Enter your password" />
-                <span asp-validation-for="Password"
-                      class="text-danger"></span>
-            </div>
+        @Html.AntiForgeryToken()
 
-            <button type="submit" class="btn btn-uba mt-2">
-                Sign In
-            </button>
-        </form>
+        <input type="hidden"
+               name="returnUrl"
+               value="@ViewData["ReturnUrl"]" />
 
-	<div class="text-center my-3">
-    <span class="text-muted">OR</span>
-</div>
+        <div class="mb-3">
+            <label asp-for="Username" class="form-label"></label>
+            <input asp-for="Username"
+                   class="form-control"
+                   autocomplete="username"
+                   placeholder="Enter your username" />
+            <span asp-validation-for="Username"
+                  class="text-danger"></span>
+        </div>
 
-<a asp-controller="Account"
-   asp-action="OktaLogin"
-   class="btn btn-outline-dark w-100">
-    Sign in with Okta
-</a>
+        <div class="mb-3">
+            <label asp-for="Password" class="form-label"></label>
+            <input asp-for="Password"
+                   class="form-control"
+                   autocomplete="current-password"
+                   placeholder="Enter your password" />
+            <span asp-validation-for="Password"
+                  class="text-danger"></span>
+        </div>
 
-        <p class="text-muted small text-center mt-4 mb-0">
-            Corporate credentials are verified by Active Directory.
-        </p>
+        <button type="submit" class="btn btn-uba mt-2">
+            Sign In
+        </button>
+    </form>
+
+    <div class="text-center my-3">
+        <span class="text-muted">OR</span>
+    </div>
+
+    <a asp-controller="Account"
+       asp-action="OktaLogin"
+       asp-route-returnUrl="@ViewData["ReturnUrl"]"
+       class="btn btn-outline-dark w-100">
+        Sign in with Okta
+    </a>
+
+    <p class="text-muted small text-center mt-4 mb-0">
+        Corporate credentials are verified by Active Directory.
+    </p>
+}
+
     </main>
 </body>
 </html>

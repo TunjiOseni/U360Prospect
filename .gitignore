@@ -57,3 +57,9 @@ appsettings.POC.json
 # Local application configuration - never commit credentials
 /appsettings*.json
 !/appsettings.example.json
+
+# Hidden publishing and diagnostic directories
+.publish-*/
+
+# Local dependency inventory reports
+/packages.json

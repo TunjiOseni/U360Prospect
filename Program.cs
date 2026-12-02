@@ -8,9 +8,10 @@ using U360Prospect.Services;
 using U360Prospect.Configuration;
 using Microsoft.AspNetCore.DataProtection;
 using System.IO;
-
+using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
+
 
 // Persist ASP.NET Core Data Protection keys
 var dataProtectionKeyPath = builder.Environment.IsEnvironment("OfficeTest")
@@ -18,13 +19,19 @@ var dataProtectionKeyPath = builder.Environment.IsEnvironment("OfficeTest")
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "U360Prospect",
         "Keys")
-    : @"C:\ProgramData\U360Prospect\Keys";
+    : OperatingSystem.IsWindows()
+        ? @"C:\ProgramData\U360Prospect\Keys"
+        : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "U360Prospect",
+            "Keys");
 
 Directory.CreateDirectory(dataProtectionKeyPath);
 
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeyPath))
     .SetApplicationName("U360Prospect");
+
 
 builder.Services
     .Configure<EntrustSettings>(
@@ -84,74 +91,178 @@ options.Cookie.SecurePolicy =
     builder.Environment.IsDevelopment() ||
     builder.Environment.IsEnvironment("OfficeTest")
         ? CookieSecurePolicy.SameAsRequest
-        : CookieSecurePolicy.Always;    options.Cookie.SameSite = SameSiteMode.Lax;
+        : CookieSecurePolicy.Always;
+
+	options.Cookie.SameSite = SameSiteMode.Lax;
     options.Cookie.Path = "/";
 
 
-        options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
+    options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
     options.SlidingExpiration = true;
 
-    options.Events = new CookieAuthenticationEvents
+
+
+options.Events = new CookieAuthenticationEvents
+{
+    OnValidatePrincipal = async context =>
     {
-        OnValidatePrincipal = async context =>
+        var logger = context.HttpContext.RequestServices
+            .GetRequiredService<ILogger<Program>>();
+
+        var principal = context.Principal;
+        var identity = principal?.Identity as ClaimsIdentity;
+
+        var username = identity?.Name;
+
+        // Recover the username from Okta NameIdentifier when Name is absent.
+        if (string.IsNullOrWhiteSpace(username))
         {
-            var username = context.Principal?.Identity?.Name;
+            var nameIdentifier = identity?
+                .FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
-            if (string.IsNullOrWhiteSpace(username))
+            if (!string.IsNullOrWhiteSpace(nameIdentifier))
             {
-                context.RejectPrincipal();
+                var parts = nameIdentifier.Split('@', 2);
 
-                await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme);
-
-                return;
-            }
-
-            try
-            {
-                var accountService = context.HttpContext
-                    .RequestServices
-                    .GetRequiredService<AppUserAuthorizationService>();
-
-                var isActive = await accountService.IsAccountActiveAsync(
-                    username,
-                    context.HttpContext.RequestAborted);
-
-                if (!isActive)
+                if (parts.Length == 2 &&
+                    parts[1].Equals(
+                        "ubagroup.com",
+                        StringComparison.OrdinalIgnoreCase))
                 {
-                    context.RejectPrincipal();
+                    username = parts[0];
 
-                    await context.HttpContext.SignOutAsync(
-                        CookieAuthenticationDefaults.AuthenticationScheme);
+                    identity?.AddClaim(
+                        new Claim(ClaimTypes.Name, username));
+
+                    context.ShouldRenew = true;
                 }
             }
-            catch (OperationCanceledException)
-                when (context.HttpContext.RequestAborted.IsCancellationRequested)
-            {
-                // The browser cancelled or disconnected the request.
-                // Do not invalidate the user's authentication cookie
-                // merely because the HTTP request was aborted.
-                return;
-            }
-            catch (Exception ex)
-
-            {
-                var logger = context.HttpContext.RequestServices
-                    .GetRequiredService<ILogger<Program>>();
-
-                logger.LogError(
-                    ex,
-                    "Cookie validation failed for {Username}.",
-                    username);
-
-                // Fail closed if Oracle cannot verify the account.
-                context.RejectPrincipal();
-
-                await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme);
-            }
         }
-    };
+
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            logger.LogError(
+                "AUTH REJECTED: Identity.Name is empty.");
+
+            context.RejectPrincipal();
+
+            await context.HttpContext.SignOutAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme);
+
+            return;
+        }
+
+        try
+        {
+
+var accountService = context.HttpContext.RequestServices
+    .GetRequiredService<AppUserAuthorizationService>();
+
+var accountState = await accountService.GetAccountAuthStateAsync(
+    username,
+    context.HttpContext.RequestAborted);
+
+// Bootstrap AuthVersion only for a principal created by SAML.
+var samlBootstrapClaim =
+    identity?.FindFirst("U360SamlBootstrap");
+
+if (samlBootstrapClaim != null)
+{
+    if (accountState == null || !accountState.Value.IsActive)
+    {
+        logger.LogWarning(
+            "AUTH REJECTED: SAML account is inactive or not matched for {Username}.",
+            username);
+
+        context.RejectPrincipal();
+
+        await context.HttpContext.SignOutAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme);
+
+        return;
+    }
+
+    identity!.RemoveClaim(samlBootstrapClaim);
+
+    identity.AddClaim(
+        new Claim(
+            "AuthVersion",
+            accountState.Value.AuthVersion.ToString(
+                System.Globalization.CultureInfo.InvariantCulture)));
+
+    context.ShouldRenew = true;
+}
+
+var authVersionClaim =
+    identity?.FindFirst("AuthVersion")?.Value;
+
+if (!long.TryParse(
+        authVersionClaim,
+        System.Globalization.NumberStyles.None,
+        System.Globalization.CultureInfo.InvariantCulture,
+        out var cookieAuthVersion) ||
+    cookieAuthVersion < 1)
+{
+    logger.LogWarning(
+        "AUTH REJECTED: Missing or invalid AuthVersion claim for {Username}.",
+        username);
+
+    context.RejectPrincipal();
+
+    await context.HttpContext.SignOutAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme);
+
+    return;
+}
+
+if (accountState == null || !accountState.Value.IsActive)
+{
+    logger.LogWarning(
+        "AUTH REJECTED: Account is inactive or username was not matched for {Username}.",
+        username);
+
+    context.RejectPrincipal();
+
+    await context.HttpContext.SignOutAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme);
+
+    return;
+}
+
+if (accountState.Value.AuthVersion != cookieAuthVersion)
+{
+    logger.LogWarning(
+        "AUTH REJECTED: Authentication version changed for {Username}.",
+        username);
+
+    context.RejectPrincipal();
+
+    await context.HttpContext.SignOutAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme);
+
+    return;
+}
+
+	}
+        catch (OperationCanceledException)
+            when (context.HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex,
+                "AUTH REJECTED: Cookie validation failed for {Username}.",
+                username);
+
+            context.RejectPrincipal();
+
+            await context.HttpContext.SignOutAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme);
+        }
+    }
+};
+
 })
 
 
@@ -173,19 +284,43 @@ options.SPOptions.EntityId =
 options.SPOptions.PublicOrigin =
     new Uri(samlBaseUrl);
 
-    var idp = new Sustainsys.Saml2.IdentityProvider(
-        new Sustainsys.Saml2.Metadata.EntityId(
-            "http://www.okta.com/exk28d3kx9nzJgHcL1d8"),
-        options.SPOptions)
+// Destination after successful IdP-initiated Okta login.
+options.SPOptions.ReturnUrl =
+    new Uri($"{samlBaseUrl}/");
+
+
+var idp = new Sustainsys.Saml2.IdentityProvider(
+    new Sustainsys.Saml2.Metadata.EntityId(
+        "http://www.okta.com/exk28d3kx9nzJgHcL1d8"),
+    options.SPOptions)
+{
+    MetadataLocation =
+        "https://staging-ubagroup.okta.com/app/exk28d3kx9nzJgHcL1d8/sso/saml/metadata",
+
+    LoadMetadata = true,
+
+    // Permit login initiated from the Okta dashboard.
+    AllowUnsolicitedAuthnResponse = true
+};
+
+options.IdentityProviders.Add(idp);
+
+
+    options.Notifications.AcsCommandResultCreated =
+    (commandResult, samlResponse) =>
+{
+    var identity =
+        commandResult.Principal?.Identity as ClaimsIdentity;
+
+    if (identity != null)
     {
-        MetadataLocation =
-            "https://staging-ubagroup.okta.com/app/exk28d3kx9nzJgHcL1d8/sso/saml/metadata",
+        identity.AddClaim(
+            new Claim("U360SamlBootstrap", "true"));
+    }
+};
 
-        LoadMetadata = true
-    };
 
-    options.IdentityProviders.Add(idp);
-});
+    });
 
 builder.Services.AddAuthorization();
 

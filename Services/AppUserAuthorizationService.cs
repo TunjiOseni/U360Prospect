@@ -5,6 +5,11 @@ using System.Data;
 
 namespace U360Prospect.Services;
 
+public sealed record ApplicationLoginResult(
+    IReadOnlyList<string> Roles,
+    long AuthVersion);
+
+
 public sealed class AppUserAuthorizationService
 {
     private readonly OracleConnectionFactory _connectionFactory;
@@ -35,12 +40,12 @@ public sealed class AppUserAuthorizationService
 }
 
 
-public async Task<IReadOnlyList<string>> GetRolesAndRecordLoginAsync(
+public async Task<ApplicationLoginResult?> GetRolesAndRecordLoginAsync(
     string username,
     CancellationToken cancellationToken = default)
 {
     if (string.IsNullOrWhiteSpace(username))
-        return Array.Empty<string>();
+        return null;
 
     var normalizedUsername = username.Trim();
 
@@ -66,7 +71,8 @@ public async Task<IReadOnlyList<string>> GetRolesAndRecordLoginAsync(
         USER_ID,
         IS_ACTIVE,
         DISABLED_REASON,
-    UPDATED_BY
+        UPDATED_BY,
+        AUTH_VERSION
     FROM {_authorizationSchema}.APP_USERS
     WHERE UPPER(TRIM(WINDOWS_USERNAME)) =
           UPPER(TRIM(:WindowsUsername))
@@ -74,6 +80,7 @@ public async Task<IReadOnlyList<string>> GetRolesAndRecordLoginAsync(
     """;
 
 long userId;
+long authVersion;
 bool isActive;
 string? disabledReason;
 string? disabledBy;
@@ -101,10 +108,12 @@ string? disabledBy;
             "Application account not found for {Username}.",
             normalizedUsername);
 
-        return Array.Empty<string>();
+        return null;
     }
 
     userId = Convert.ToInt64(reader["USER_ID"]);
+
+    authVersion = Convert.ToInt64(reader["AUTH_VERSION"]);
 
     isActive = reader["IS_ACTIVE"].ToString() == "Y";
 
@@ -144,7 +153,7 @@ if (!isActive && !automaticallyDisabled)
         "Login denied: account {Username} was administratively deactivated.",
         normalizedUsername);
 
-    return Array.Empty<string>();
+    return null;
 }
 
 // 2. Retrieve the user's assigned application roles.
@@ -192,7 +201,7 @@ if (roles.Count == 0)
         "Login denied: no application roles assigned to {Username}.",
         normalizedUsername);
 
-    return Array.Empty<string>();
+    return null;
 }
         // 3. Reactivate the account and record successful login.
         var updateSql = $"""
@@ -203,7 +212,9 @@ if (roles.Count == 0)
                 DISABLED_DATE = NULL,
                 DISABLED_REASON = NULL,
                 UPDATED_AT = SYSTIMESTAMP,
-                UPDATED_BY = 'SYSTEM'
+                UPDATED_BY = 'SYSTEM',
+                AUTH_VERSION = AUTH_VERSION +
+                    CASE WHEN :WasAutomaticallyDisabled = 1 THEN 1 ELSE 0 END
             WHERE USER_ID = :UserId
             """;
 
@@ -217,19 +228,29 @@ if (roles.Count == 0)
                 "UserId",
                 OracleDbType.Int64).Value = userId;
 
+	    command.Parameters.Add(
+               "WasAutomaticallyDisabled",
+                OracleDbType.Int32).Value =
+                wasAutomaticallyDisabled ? 1 : 0;
+
             var updatedRows =
-    await command.ExecuteNonQueryAsync(cancellationToken);
+                await command.ExecuteNonQueryAsync(cancellationToken);
 
-if (updatedRows != 1)
-{
-    transaction.Rollback();
+            if (updatedRows != 1)
+            {
+                transaction.Rollback();
 
-    _logger.LogWarning(
-        "Login denied: account status could not be updated for {Username}.",
-        normalizedUsername);
+                _logger.LogWarning(
+                    "Login denied: account status could not be updated for {Username}.",
+                 normalizedUsername);
 
-    return Array.Empty<string>();
-}
+                return null;
+            }
+
+            if (wasAutomaticallyDisabled)
+            {
+                authVersion++;
+            }
         }
 
 
@@ -339,8 +360,10 @@ await using (var auditCommand =
             "Successful application authorization and login recorded for {Username}.",
             normalizedUsername);
 
-     return roles.Distinct(
-            StringComparer.OrdinalIgnoreCase).ToArray();
+     return new ApplicationLoginResult(
+    roles.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+    authVersion);
+
     }
     catch (OperationCanceledException)
     {
@@ -353,7 +376,7 @@ await using (var auditCommand =
             "Oracle account verification failed for {Username}.",
             normalizedUsername);
 
-        return Array.Empty<string>();
+        return null;
     }
 }
 
@@ -415,7 +438,8 @@ public async Task<int> DisableInactiveUsersAsync(
                         DISABLED_DATE = SYSTIMESTAMP,
                         DISABLED_REASON = :Reason,
                         UPDATED_AT = SYSTIMESTAMP,
-                        UPDATED_BY = 'SYSTEM'
+                        UPDATED_BY = 'SYSTEM',
+                        AUTH_VERSION = AUTH_VERSION + 1
                     WHERE USER_ID = :UserId
                       AND IS_ACTIVE = 'Y'
                     """;
@@ -600,6 +624,64 @@ public async Task<int> DisableInactiveUsersAsync(
             return Array.Empty<string>();
         }
     }
+
+
+public async Task<(bool IsActive, long AuthVersion)?> GetAccountAuthStateAsync(
+    string username,
+    CancellationToken cancellationToken = default)
+{
+    if (string.IsNullOrWhiteSpace(username))
+        return null;
+
+    var normalizedUsername = username.Trim();
+
+    if (normalizedUsername.Contains('\\'))
+        normalizedUsername = normalizedUsername.Split('\\').Last();
+
+    if (normalizedUsername.Contains('@'))
+        normalizedUsername = normalizedUsername.Split('@')[0];
+
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync(cancellationToken);
+
+    var sql = $"""
+        SELECT IS_ACTIVE, AUTH_VERSION
+        FROM {_authorizationSchema}.APP_USERS
+        WHERE UPPER(TRIM(WINDOWS_USERNAME)) =
+              UPPER(TRIM(:WindowsUsername))
+        """;
+
+    await using var command =
+        new OracleCommand(sql, connection);
+
+    command.BindByName = true;
+
+    command.Parameters.Add(
+        "WindowsUsername",
+        OracleDbType.Varchar2,
+        256).Value = normalizedUsername;
+
+    await using var reader =
+        await command.ExecuteReaderAsync(cancellationToken);
+
+    if (!await reader.ReadAsync(cancellationToken))
+        return null;
+
+    bool isActive =
+        string.Equals(
+            reader["IS_ACTIVE"]?.ToString(),
+            "Y",
+            StringComparison.OrdinalIgnoreCase);
+
+    long authVersion =
+        Convert.ToInt64(reader["AUTH_VERSION"]);
+
+    return (isActive, authVersion);
+}
+
+
 
 public async Task<bool> IsAccountActiveAsync(
     string username,

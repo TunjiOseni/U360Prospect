@@ -59,6 +59,25 @@
                           class="text-danger"></span>
                 </div>
 
+		<div class="mb-3">
+    <label asp-for="CountryCode" class="form-label">
+        Country Code <span class="text-danger">*</span>
+    </label>
+
+    <input asp-for="CountryCode"
+           class="form-control"
+           maxlength="2"
+           style="text-transform: uppercase;"
+           placeholder="NG" />
+
+    <small class="text-muted">
+        Enter the 2-letter ISO country code, e.g. NG, GH, BJ, GB or US.
+    </small>
+
+    <span asp-validation-for="CountryCode"
+          class="text-danger"></span>
+</div>
+
                 <div class="d-flex gap-2">
                     <button type="submit" class="btn btn-primary">
                         Save Changes

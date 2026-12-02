@@ -66,7 +66,105 @@
 
 </div>
 
-     <!-- Search & Filter Section -->
+<!-- Upload Batch Review Section -->
+@if (User.IsInRole("ADMIN") && ViewBag.UploadBatches != null)
+{
+    var uploadBatches =
+        ViewBag.UploadBatches as List<U360Prospect.Models.ProspectUploadBatch>;
+
+    if (uploadBatches != null && uploadBatches.Any())
+    {
+        <div class="card mb-4">
+            <div class="card-header">
+                <strong>Excel Upload Batches</strong>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-sm table-hover mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Batch ID</th>
+                            <th>File Name</th>
+                            <th>Uploaded By</th>
+                            <th>Uploaded Date</th>
+                            <th>Total</th>
+                            <th>Valid</th>
+                            <th>Existing Customers</th>
+                            <th>Errors</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        @foreach (var batch in uploadBatches)
+                        {
+                            <tr>
+                                <td>@batch.BatchId</td>
+                                <td>@batch.FileName</td>
+                                <td>@batch.UploadedBy</td>
+                                <td>@batch.UploadDate.ToString("dd-MMM-yyyy HH:mm")</td>
+                                <td>@batch.TotalRows</td>
+                                <td>@batch.ValidRows</td>
+                                <td>@batch.ExistingRows</td>
+                                <td>@batch.ErrorRows</td>
+                                <td>@batch.BatchStatus</td>
+
+                                <td>
+                                    @if (batch.BatchStatus == "UPLOADED")
+                                    {
+                                        <form asp-action="ValidateUploadBatch"
+                                              method="post"
+                                              class="d-inline">
+                                            @Html.AntiForgeryToken()
+
+                                            <input type="hidden"
+                                                   name="batchId"
+                                                   value="@batch.BatchId" />
+
+                                            <button type="submit"
+                                                    class="btn btn-sm btn-outline-primary">
+                                                Validate
+                                            </button>
+                                        </form>
+                                    }
+
+                                    <a asp-action="ReviewUploadBatch"
+                                       asp-route-batchId="@batch.BatchId"
+                                       class="btn btn-sm btn-outline-secondary">
+                                        Review
+                                    </a>
+
+				    @if (batch.BatchStatus == "VALIDATED" && batch.ValidRows > 0)
+{
+    <form asp-action="TransferUploadBatch"
+          method="post"
+          class="d-inline"
+          onsubmit="return confirm('Transfer valid records from this batch to the prospect table?');">
+        @Html.AntiForgeryToken()
+
+        <input type="hidden"
+               name="batchId"
+               value="@batch.BatchId" />
+
+        <button type="submit"
+                class="btn btn-sm btn-outline-success">
+            Transfer
+        </button>
+    </form>
+}
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+<!-- Search & Filter Section -->
+
 <form asp-action="Index"
       method="get">
 
@@ -238,7 +336,8 @@
 
         <div class="card-body p-0">
 
-            <div class="table-responsive">
+         <div class="table-responsive"
+     style="max-height: 420px; overflow-y: auto;">
 
             <table class="table table-hover table-striped mb-0">
 

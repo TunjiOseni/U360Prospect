@@ -33,7 +33,7 @@
 
                 @Html.AntiForgeryToken()
 
-                <!-- ROWID is kept internally for Edit -->
+                <!-- Stable PROSPECT_ID is kept internally for Edit -->
                 <input type="hidden" asp-for="Id" />
 
                 <div asp-validation-summary="ModelOnly"
@@ -86,6 +86,10 @@
                             Company Name
                         </label>
 
+
+
+
+
                         <input asp-for="CompanyName"
                                class="form-control"
                                placeholder="Enter company name" />
@@ -98,42 +102,25 @@
 
 
                     <!-- Prospect Name -->
-                    <div class="col-md-6">
+<!-- Prospect Name -->
+<div class="col-md-6">
+    <label asp-for="ProspectName" class="form-label"></label>
+    <input asp-for="ProspectName"
+           class="form-control"
+           placeholder="Enter prospect name" />
+    <span asp-validation-for="ProspectName"
+          class="text-danger"></span>
+</div>
 
-                        <label asp-for="ProspectName"
-                               class="form-label">
-                            Prospect Name
-                        </label>
-
-                        <input asp-for="ProspectName"
-                               class="form-control"
-                               placeholder="Enter prospect name" />
-
-                        <span asp-validation-for="ProspectName"
-                              class="text-danger">
-                        </span>
-
-                    </div>
-
-
-                    <!-- Prospect Type -->
-                    <div class="col-md-6">
-
-                        <label asp-for="ProspectType"
-                               class="form-label">
-                            Prospect Type
-                        </label>
-
-                        <input asp-for="ProspectType"
-                               class="form-control"
-                               placeholder="Enter prospect type" />
-
-                        <span asp-validation-for="ProspectType"
-                              class="text-danger">
-                        </span>
-
-                    </div>
-
+<!-- Prospect Type -->
+<div class="col-md-6">
+    <label asp-for="ProspectType" class="form-label"></label>
+    <input asp-for="ProspectType"
+           class="form-control"
+           placeholder="Enter prospect type" />
+    <span asp-validation-for="ProspectType"
+          class="text-danger"></span>
+</div>
 		    <!-- Marketed By -->
 <div class="col-md-6">
 
@@ -305,44 +292,35 @@
                     </div>
 
 
-                    <!-- Phone -->
-                    <div class="col-md-6">
+<!-- Contact Person -->
+<div class="col-md-6">
+    <label asp-for="ContactPerson" class="form-label"></label>
+    <input asp-for="ContactPerson"
+           class="form-control"
+           placeholder="Enter contact person" />
+    <span asp-validation-for="ContactPerson"
+          class="text-danger"></span>
+</div>
 
-                        <label asp-for="Phone"
-                               class="form-label">
-                            Phone
-                        </label>
+<!-- Phone -->
+<div class="col-md-6">
+    <label asp-for="Phone" class="form-label"></label>
+    <input asp-for="Phone"
+           class="form-control"
+           placeholder="Enter phone number" />
+    <span asp-validation-for="Phone"
+          class="text-danger"></span>
+</div>
 
-                        <input asp-for="Phone"
-                               class="form-control"
-                               placeholder="Enter phone number" />
-
-                        <span asp-validation-for="Phone"
-                              class="text-danger">
-                        </span>
-
-                    </div>
-
-
-                    <!-- Email -->
-                    <div class="col-md-6">
-
-                        <label asp-for="Email"
-                               class="form-label">
-                            Email
-                        </label>
-
-                        <input asp-for="Email"
-                               type="email"
-                               class="form-control"
-                               placeholder="Enter email address" />
-
-                        <span asp-validation-for="Email"
-                              class="text-danger">
-                        </span>
-
-                    </div>
-
+<!-- Email -->
+<div class="col-md-6">
+    <label asp-for="Email" class="form-label"></label>
+    <input asp-for="Email"
+           class="form-control"
+           placeholder="Enter email address" />
+    <span asp-validation-for="Email"
+          class="text-danger"></span>
+</div>
                 </div>
 
 

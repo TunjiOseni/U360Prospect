@@ -29,7 +29,10 @@ public ProspectRepository(
         int pageNumber = 1,
         int pageSize = 20,
         string sortColumn = "ProspectName",
-        string sortDirection = "asc")
+        string sortDirection = "asc",
+	string assignedCountryCode = "",
+        bool isAdmin = false
+	)
     {
         var results = new PagedResult<Prospect>
         {
@@ -40,6 +43,32 @@ public ProspectRepository(
         var whereConditions = new List<string>();
         var parameters = new List<OracleParameter>();
 
+
+	// =====================================================
+// SECURITY: ASSIGNED COUNTRY SCOPE
+// =====================================================
+whereConditions.Add("""
+    (
+        :IsAdmin = 1
+        OR UPPER(TRIM(COUNTRY)) = :AssignedCountryCode
+    )
+    """);
+
+parameters.Add(
+    new OracleParameter(
+        ":IsAdmin",
+        OracleDbType.Int32)
+    {
+        Value = isAdmin ? 1 : 0
+    });
+
+parameters.Add(
+    new OracleParameter(
+        ":AssignedCountryCode",
+        OracleDbType.Varchar2)
+    {
+        Value = assignedCountryCode.Trim().ToUpperInvariant()
+    });
 
         // =====================================================
         // SEARCH
@@ -256,10 +285,12 @@ if (!string.IsNullOrWhiteSpace(industry))
         // =====================================================
         var sql = $"""
             SELECT
-                ROWID AS ROW_ID,
+                PROSPECT_ID,
                 COUNTRY,
                 COMPANY_NAME,
                 PROSPECT_NAME,
+                CONTACT_PERSON,
+                CONTACT_PERSON,
                 PROSPECT_TYPE,
                 FUNDED,
                 ADDRESS,
@@ -574,16 +605,20 @@ public async Task<List<string>> GetIndustriesAsync()
 
 
     // =========================================================
-    // GET BY ROWID
+    // GET BY PROSPECT ID
     // =========================================================
-    public async Task<Prospect?> GetByIdAsync(string id)
+    public async Task<Prospect?> GetByIdAsync(
+    string id,
+    string assignedCountryCode = "",
+    bool isAdmin = false)
     {
         const string sql = """
             SELECT
-                ROWID AS ROW_ID,
+                PROSPECT_ID,
                 COUNTRY,
                 COMPANY_NAME,
                 PROSPECT_NAME,
+                CONTACT_PERSON,
                 PROSPECT_TYPE,
                 FUNDED,
                 ADDRESS,
@@ -601,7 +636,10 @@ public async Task<List<string>> GetIndustriesAsync()
                 CONVERTED_DATE,
                 REMARKS
             FROM U360PROSPECT.PROSPECT
-            WHERE ROWID = CHARTOROWID(:Id)
+            WHERE PROSPECT_ID = TO_NUMBER(:Id)
+            AND (
+            :IsAdmin = 1
+            OR UPPER(TRIM(COUNTRY)) = :AssignedCountryCode)
             """;
 
         await using var connection =
@@ -621,6 +659,22 @@ public async Task<List<string>> GetIndustriesAsync()
             {
                 Value = id
             });
+
+	command.Parameters.Add(
+    new OracleParameter(
+        ":IsAdmin",
+        OracleDbType.Int32)
+    {
+        Value = isAdmin ? 1 : 0
+    });
+
+command.Parameters.Add(
+    new OracleParameter(
+        ":AssignedCountryCode",
+        OracleDbType.Varchar2)
+    {
+        Value = assignedCountryCode.Trim().ToUpperInvariant()
+    });
 
         await using var reader =
             await command.ExecuteReaderAsync();
@@ -648,6 +702,7 @@ public async Task AddAsync(Prospect prospect)
             COUNTRY,
             COMPANY_NAME,
             PROSPECT_NAME,
+            CONTACT_PERSON,
             PROSPECT_TYPE,
             FUNDED,
             ADDRESS,
@@ -670,6 +725,7 @@ public async Task AddAsync(Prospect prospect)
             :Country,
             :CompanyName,
             :ProspectName,
+            :contactperson,
             :ProspectType,
             :Funded,
             :Address,
@@ -713,6 +769,11 @@ public async Task AddAsync(Prospect prospect)
         command,
         ":ProspectName",
         prospect.ProspectName);
+
+    AddStringParameter(
+        command,
+        ":ContactPerson",
+	 prospect.ContactPerson);
 
     AddStringParameter(
         command,
@@ -873,6 +934,7 @@ public async Task<(int Inserted, int Skipped)> BulkAddAsync(
             COUNTRY,
             COMPANY_NAME,
             PROSPECT_NAME,
+            CONTACT_PERSON,
             PROSPECT_TYPE,
             FUNDED,
             ADDRESS,
@@ -895,6 +957,7 @@ public async Task<(int Inserted, int Skipped)> BulkAddAsync(
             :Country,
             :CompanyName,
             :ProspectName,
+            :ContactPerson,
             :ProspectType,
             :Funded,
             :Address,
@@ -958,6 +1021,7 @@ public async Task<(int Inserted, int Skipped)> BulkAddAsync(
             AddStringArray("Country", p => p.Country);
             AddStringArray("CompanyName", p => p.CompanyName);
             AddStringArray("ProspectName", p => p.ProspectName);
+            AddStringArray("ContactPerson", p => p.ContactPerson);
             AddStringArray("ProspectType", p => p.ProspectType);
             AddStringArray("Address", p => p.Address);
             AddStringArray("State", p => p.State);
@@ -1010,11 +1074,1043 @@ private static string NormalizeKeyPart(object? value)
         .ToUpperInvariant();
 }
 
-    // =========================================================
-    // UPDATE
-    // =========================================================
 
-    // =========================================================
+
+public async Task<long> CreateUploadBatchAsync(
+    string fileName,
+    string uploadedBy,
+    int totalRows)
+{
+    const string sql = """
+        INSERT INTO U360PROSPECT.PROSPECT_UPLOAD_BATCH
+        (
+            FILE_NAME,
+            UPLOADED_BY,
+            TOTAL_ROWS,
+            BATCH_STATUS
+        )
+        VALUES
+        (
+            :FileName,
+            :UploadedBy,
+            :TotalRows,
+            'UPLOADED'
+        )
+        RETURNING BATCH_ID INTO :BatchId
+        """;
+
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync();
+
+    await using var command =
+        new OracleCommand(sql, connection);
+
+    command.BindByName = true;
+
+    command.Parameters.Add(
+        "FileName",
+        OracleDbType.Varchar2,
+        255).Value = Path.GetFileName(fileName);
+
+    command.Parameters.Add(
+        "UploadedBy",
+        OracleDbType.Varchar2,
+        1024).Value = uploadedBy;
+
+    command.Parameters.Add(
+        "TotalRows",
+        OracleDbType.Int32).Value = totalRows;
+
+    var batchIdParameter = command.Parameters.Add(
+        "BatchId",
+        OracleDbType.Decimal);
+
+    batchIdParameter.Direction = ParameterDirection.Output;
+
+    await command.ExecuteNonQueryAsync();
+
+    return Convert.ToInt64(batchIdParameter.Value.ToString());
+}
+
+
+public async Task<List<ProspectUploadBatch>> GetUploadBatchesAsync()
+{
+    const string sql = """
+        SELECT
+            BATCH_ID,
+            FILE_NAME,
+            UPLOADED_BY,
+            UPLOAD_DATE,
+            TOTAL_ROWS,
+            VALID_ROWS,
+            EXISTING_ROWS,
+            ERROR_ROWS,
+            BATCH_STATUS
+        FROM U360PROSPECT.PROSPECT_UPLOAD_BATCH
+        ORDER BY UPLOAD_DATE DESC
+        FETCH FIRST 2 ROWS ONLY
+        """;
+
+    var batches = new List<ProspectUploadBatch>();
+
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync();
+
+    await using var command =
+        new OracleCommand(sql, connection);
+
+    await using var reader =
+        await command.ExecuteReaderAsync();
+
+    while (await reader.ReadAsync())
+    {
+        batches.Add(new ProspectUploadBatch
+        {
+            BatchId = Convert.ToInt64(reader["BATCH_ID"]),
+            FileName = reader["FILE_NAME"]?.ToString() ?? "",
+            UploadedBy = reader["UPLOADED_BY"]?.ToString() ?? "",
+            UploadDate = Convert.ToDateTime(reader["UPLOAD_DATE"]),
+            TotalRows = Convert.ToInt32(reader["TOTAL_ROWS"]),
+            ValidRows = Convert.ToInt32(reader["VALID_ROWS"]),
+            ExistingRows = Convert.ToInt32(reader["EXISTING_ROWS"]),
+            ErrorRows = Convert.ToInt32(reader["ERROR_ROWS"]),
+            BatchStatus = reader["BATCH_STATUS"]?.ToString() ?? ""
+        });
+    }
+
+    return batches;
+}
+
+
+public async Task<int> InsertUploadStageRowsAsync(
+    long batchId,
+    IReadOnlyCollection<ProspectUploadStage> rows)
+{
+    if (rows.Count == 0)
+        return 0;
+
+const string sql = """
+    INSERT INTO U360PROSPECT.PROSPECT_UPLOAD_STAGE
+    (
+        BATCH_ID,
+        COMPANY_NAME,
+        PROSPECT_NAME,
+        PROSPECT_TYPE,
+        CONTACT_PERSON,
+        ADDRESS,
+        STATE,
+        REGION,
+        PHONE,
+        EMAIL,
+        INDUSTRY,
+        COUNTRY,
+        REMARKS,
+        BRANCH_ID,
+        FUNDED,
+        MARKETED_BY,
+        MARKETED_DATE,
+        ACQUISITION_STATUS,
+        VALIDATION_STATUS
+    )
+    VALUES
+    (
+        :BatchId,
+        :CompanyName,
+        :ProspectName,
+        :ProspectType,
+        :ContactPerson,
+        :Address,
+        :State,
+        :Region,
+        :Phone,
+        :Email,
+        :Industry,
+        :Country,
+        :Remarks,
+        :BranchId,
+        :Funded,
+        :MarketedBy,
+        :MarketedDate,
+        :AcquisitionStatus,
+        'PENDING'
+    )
+    """;
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync();
+
+    using var transaction = connection.BeginTransaction();
+
+    try
+    {
+        const int batchSize = 500;
+        int inserted = 0;
+
+        foreach (var batch in rows.Chunk(batchSize))
+        {
+            await using var command =
+                new OracleCommand(sql, connection)
+                {
+                    BindByName = true,
+                    ArrayBindCount = batch.Length,
+                    Transaction = transaction
+                };
+
+            void AddStringArray(
+                string name,
+                Func<ProspectUploadStage, string?> selector,
+                int size)
+            {
+                var values = batch
+                    .Select(r => selector(r) ?? string.Empty)
+                    .ToArray();
+
+                var parameter = command.Parameters.Add(
+                    name,
+                    OracleDbType.Varchar2,
+                    size);
+
+                parameter.Value = values;
+
+                parameter.ArrayBindSize = values
+                    .Select(v => Math.Max(
+                        1,
+                        System.Text.Encoding.UTF8.GetByteCount(v)))
+                    .ToArray();
+            }
+
+            var batchIds = batch
+                .Select(_ => batchId)
+                .ToArray();
+
+            var batchIdParameter = command.Parameters.Add(
+                "BatchId",
+                OracleDbType.Int64);
+
+            batchIdParameter.Value = batchIds;
+
+            AddStringArray(
+                "CompanyName", r => r.CompanyName, 4000);
+
+            AddStringArray(
+                "ProspectName", r => r.ProspectName, 4000);
+
+            AddStringArray(
+                "ProspectType", r => r.ProspectType, 4000);
+
+            AddStringArray(
+                "ContactPerson", r => r.ContactPerson, 800);
+
+            AddStringArray(
+                "Address", r => r.Address, 4000);
+
+            AddStringArray(
+                "State", r => r.State, 4000);
+
+            AddStringArray(
+                "Region", r => r.Region, 4000);
+
+            AddStringArray(
+                "Phone", r => r.Phone, 4000);
+
+            AddStringArray(
+                "Email", r => r.Email, 4000);
+
+            AddStringArray(
+                "Industry", r => r.Industry, 4000);
+
+            AddStringArray(
+                "Country", r => r.Country, 20);
+
+            AddStringArray(
+                "Remarks", r => r.Remarks, 1000);
+
+	    AddStringArray(
+               "BranchId", r => r.BranchId, 30);
+
+            AddStringArray(
+               "Funded", r => r.Funded, 15);
+
+            AddStringArray(
+               "MarketedBy", r => r.MarketedBy, 100);
+
+            AddStringArray(
+               "AcquisitionStatus", r => string.IsNullOrWhiteSpace(r.AcquisitionStatus)
+           ? "New"  : r.AcquisitionStatus, 30);
+
+         var marketedDateParameter = command.Parameters.Add(
+             "MarketedDate", OracleDbType.Date);
+
+marketedDateParameter.Value = batch
+    .Select(r => r.MarketedDate.HasValue
+        ? (object)r.MarketedDate.Value
+        : DBNull.Value)
+    .ToArray();
+
+            await command.ExecuteNonQueryAsync();
+
+            inserted += batch.Length;
+        }
+
+        transaction.Commit();
+        return inserted;
+    }
+    catch
+    {
+        try
+        {
+            transaction.Rollback();
+        }
+        catch
+        {
+            // Preserve the original database error.
+        }
+
+        throw;
+    }
+}
+
+
+
+public async Task<(int Valid, int Existing, int Errors)>
+    ValidateUploadBatchAsync(long batchId)
+{
+    var rows = new List<(long StageId, string CompanyName, string Country)>();
+
+    await using var appConnection =
+        _connectionFactory.CreateConnection();
+
+    await appConnection.OpenAsync();
+
+    const string stageSql = """
+        SELECT STAGE_ID, COMPANY_NAME, COUNTRY
+        FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+        WHERE BATCH_ID = :BatchId
+          AND VALIDATION_STATUS = 'PENDING'
+        ORDER BY STAGE_ID
+        """;
+
+    await using (var command =
+        new OracleCommand(stageSql, appConnection))
+    {
+        command.BindByName = true;
+
+        command.Parameters.Add(
+            "BatchId", OracleDbType.Int64).Value = batchId;
+
+        await using var reader =
+            await command.ExecuteReaderAsync();
+
+        while (await reader.ReadAsync())
+        {
+            rows.Add((
+                Convert.ToInt64(reader["STAGE_ID"]),
+                Convert.ToString(reader["COMPANY_NAME"])?.Trim() ?? "",
+                Convert.ToString(reader["COUNTRY"])?.Trim() ?? ""
+            ));
+        }
+    }
+
+    var results = new List<(
+        long StageId,
+        string Status,
+        string Message,
+        string? AccountName,
+        string? CustomerId)>();
+
+    var cache = new Dictionary<
+        (string Country, string Company),
+        (string? AccountName, string? CustomerId)?>();
+
+    await using var bankingConnection =
+        _connectionFactory.CreateVisionReadOnlyConnection();
+
+    await bankingConnection.OpenAsync();
+
+    const string customerSql = """
+        SELECT ACCOUNT_NAME, CUSTOMER_ID
+        FROM BANKING.ACCOUNTS_DLY
+        WHERE LE_BOOK = '01'
+          AND UPPER(TRIM(COUNTRY)) = :Country
+          AND UPPER(TRIM(ACCOUNT_NAME)) = :CompanyName
+          AND ROWNUM = 1
+        """;
+
+    foreach (var row in rows)
+    {
+        var country = row.Country.ToUpperInvariant();
+
+        if (country == "NIGERIA")
+            country = "NG";
+
+        var company = row.CompanyName.Trim().ToUpperInvariant();
+        var key = (country, company);
+
+        if (!cache.TryGetValue(key, out var match))
+        {
+            await using var command =
+                new OracleCommand(customerSql, bankingConnection);
+
+            command.BindByName = true;
+
+            command.Parameters.Add(
+                "Country", OracleDbType.Varchar2, 20).Value = country;
+
+            command.Parameters.Add(
+                "CompanyName", OracleDbType.Varchar2, 4000).Value = company;
+
+            await using var reader =
+                await command.ExecuteReaderAsync();
+
+            if (await reader.ReadAsync())
+            {
+                match = (
+                    Convert.ToString(reader["ACCOUNT_NAME"])?.Trim(),
+                    Convert.ToString(reader["CUSTOMER_ID"])?.Trim()
+                );
+            }
+            else
+            {
+                match = null;
+            }
+
+            cache[key] = match;
+        }
+
+        if (match.HasValue)
+        {
+            results.Add((
+                row.StageId,
+                "EXISTING CUSTOMER",
+                "Company name matched an existing banking customer.",
+                match.Value.AccountName,
+                match.Value.CustomerId
+            ));
+        }
+        else
+        {
+            results.Add((
+                row.StageId,
+                "VALID",
+                "No matching company name found in banking accounts.",
+                null,
+                null
+            ));
+        }
+    }
+
+    using var transaction = appConnection.BeginTransaction();
+
+    try
+    {
+        const string updateStageSql = """
+            UPDATE U360PROSPECT.PROSPECT_UPLOAD_STAGE
+            SET
+                VALIDATION_STATUS = :Status,
+                VALIDATION_MESSAGE = :Message,
+                MATCHED_ACCOUNT_NAME = :AccountName,
+                MATCHED_CUSTOMER_ID = :CustomerId
+            WHERE STAGE_ID = :StageId
+              AND BATCH_ID = :BatchId
+            """;
+
+        foreach (var result in results)
+        {
+            await using var command =
+                new OracleCommand(updateStageSql, appConnection)
+                {
+                    BindByName = true,
+                    Transaction = transaction
+                };
+
+            command.Parameters.Add(
+                "Status", OracleDbType.Varchar2, 30).Value =
+                result.Status;
+
+            command.Parameters.Add(
+                "Message", OracleDbType.Varchar2, 1000).Value =
+                result.Message;
+
+            command.Parameters.Add(
+                "AccountName", OracleDbType.Varchar2, 4000).Value =
+                (object?)result.AccountName ?? DBNull.Value;
+
+            command.Parameters.Add(
+                "CustomerId", OracleDbType.Varchar2, 15).Value =
+                (object?)result.CustomerId ?? DBNull.Value;
+
+            command.Parameters.Add(
+                "StageId", OracleDbType.Int64).Value =
+                result.StageId;
+
+            command.Parameters.Add(
+                "BatchId", OracleDbType.Int64).Value =
+                batchId;
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        const string updateBatchSql = """
+            UPDATE U360PROSPECT.PROSPECT_UPLOAD_BATCH
+            SET
+                VALID_ROWS = (
+                    SELECT COUNT(*)
+                    FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+                    WHERE BATCH_ID = :BatchId
+                      AND VALIDATION_STATUS = 'VALID'
+                ),
+                EXISTING_ROWS = (
+                    SELECT COUNT(*)
+                    FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+                    WHERE BATCH_ID = :BatchId
+                      AND VALIDATION_STATUS = 'EXISTING CUSTOMER'
+                ),
+                ERROR_ROWS = (
+                    SELECT COUNT(*)
+                    FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+                    WHERE BATCH_ID = :BatchId
+                      AND VALIDATION_STATUS = 'ERROR'
+                ),
+                BATCH_STATUS = 'VALIDATED'
+            WHERE BATCH_ID = :BatchId
+            """;
+
+        await using (var command =
+            new OracleCommand(updateBatchSql, appConnection)
+            {
+                BindByName = true,
+                Transaction = transaction
+            })
+        {
+            command.Parameters.Add(
+                "BatchId", OracleDbType.Int64).Value = batchId;
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        transaction.Commit();
+    }
+    catch
+    {
+        try
+        {
+            transaction.Rollback();
+        }
+        catch
+        {
+            // Preserve the original database error.
+        }
+
+        throw;
+    }
+
+    return (
+        results.Count(r => r.Status == "VALID"),
+        results.Count(r => r.Status == "EXISTING CUSTOMER"),
+        results.Count(r => r.Status == "ERROR")
+    );
+}
+
+public async Task<(int Transferred, int Duplicates)>
+    TransferValidUploadBatchAsync(long batchId)
+{
+    var validRows = new List<ProspectUploadStage>();
+
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync();
+
+    using var transaction = connection.BeginTransaction();
+
+    try
+    {
+        // Lock the VALID staging rows so they cannot be transferred
+        // concurrently by another request.
+        const string stageSql = """
+            SELECT
+                STAGE_ID,
+                COUNTRY,
+                COMPANY_NAME,
+                PROSPECT_NAME,
+                CONTACT_PERSON,
+                PROSPECT_TYPE,
+                INDUSTRY,
+                ADDRESS,
+                STATE,
+                REGION,
+                PHONE,
+                EMAIL,
+                REMARKS,
+                BRANCH_ID,
+                FUNDED,
+                MARKETED_BY,
+                MARKETED_DATE,
+                ACQUISITION_STATUS
+            FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+            WHERE BATCH_ID = :BatchId
+              AND VALIDATION_STATUS = 'VALID'
+            ORDER BY STAGE_ID
+            FOR UPDATE
+            """;
+
+        await using (var command =
+            new OracleCommand(stageSql, connection)
+            {
+                BindByName = true,
+                Transaction = transaction
+            })
+        {
+            command.Parameters.Add(
+                "BatchId", OracleDbType.Int64).Value = batchId;
+
+            await using var reader =
+                await command.ExecuteReaderAsync();
+
+            while (await reader.ReadAsync())
+            {
+                validRows.Add(new ProspectUploadStage
+                {
+                    StageId = Convert.ToInt64(reader["STAGE_ID"]),
+                    BatchId = batchId,
+                    Country = reader["COUNTRY"]?.ToString() ?? "",
+                    CompanyName = reader["COMPANY_NAME"]?.ToString() ?? "",
+                    ProspectName = reader["PROSPECT_NAME"]?.ToString() ?? "",
+                    ContactPerson = reader["CONTACT_PERSON"] == DBNull.Value
+                        ? null : reader["CONTACT_PERSON"].ToString(),
+                    ProspectType = reader["PROSPECT_TYPE"]?.ToString() ?? "",
+                    Industry = reader["INDUSTRY"] == DBNull.Value
+                        ? null : reader["INDUSTRY"].ToString(),
+                    Address = reader["ADDRESS"] == DBNull.Value
+                        ? null : reader["ADDRESS"].ToString(),
+                    State = reader["STATE"] == DBNull.Value
+                        ? null : reader["STATE"].ToString(),
+                    Region = reader["REGION"] == DBNull.Value
+                        ? null : reader["REGION"].ToString(),
+                    Phone = reader["PHONE"] == DBNull.Value
+                        ? null : reader["PHONE"].ToString(),
+                    Email = reader["EMAIL"] == DBNull.Value
+                        ? null : reader["EMAIL"].ToString(),
+                    Remarks = reader["REMARKS"] == DBNull.Value
+                        ? null : reader["REMARKS"].ToString(),
+                    BranchId = reader["BRANCH_ID"] == DBNull.Value
+                        ? null : reader["BRANCH_ID"].ToString(),
+                    Funded = reader["FUNDED"] == DBNull.Value
+                        ? null : reader["FUNDED"].ToString(),
+                    MarketedBy = reader["MARKETED_BY"] == DBNull.Value
+                        ? null : reader["MARKETED_BY"].ToString(),
+                    MarketedDate = reader["MARKETED_DATE"] == DBNull.Value
+                        ? null : Convert.ToDateTime(reader["MARKETED_DATE"]),
+                    AcquisitionStatus =
+                        reader["ACQUISITION_STATUS"] == DBNull.Value
+                            ? "New"
+                            : reader["ACQUISITION_STATUS"].ToString() ?? "New"
+                });
+            }
+        }
+
+        if (validRows.Count == 0)
+        {
+            transaction.Commit();
+            return (0, 0);
+        }
+
+        // Load existing prospect keys to prevent duplicate insertion.
+        var existingKeys = new HashSet<(
+            string Country,
+            string Company,
+            string Prospect,
+            string Branch)>();
+
+        const string existingSql = """
+            SELECT COUNTRY, COMPANY_NAME, PROSPECT_NAME, BRANCH_ID
+            FROM U360PROSPECT.PROSPECT
+            """;
+
+        await using (var command =
+            new OracleCommand(existingSql, connection)
+            {
+                Transaction = transaction
+            })
+        {
+            await using var reader =
+                await command.ExecuteReaderAsync();
+
+            while (await reader.ReadAsync())
+            {
+                existingKeys.Add((
+                    NormalizeKeyPart(reader["COUNTRY"]),
+                    NormalizeKeyPart(reader["COMPANY_NAME"]),
+                    NormalizeKeyPart(reader["PROSPECT_NAME"]),
+                    NormalizeKeyPart(reader["BRANCH_ID"])
+                ));
+            }
+        }
+
+        const string insertSql = """
+            INSERT INTO U360PROSPECT.PROSPECT
+            (
+                COUNTRY,
+                COMPANY_NAME,
+                PROSPECT_NAME,
+                CONTACT_PERSON,
+                PROSPECT_TYPE,
+                FUNDED,
+                ADDRESS,
+                STATE,
+                REGION,
+                PHONE,
+                EMAIL,
+                INDUSTRY,
+                UBA_CUSTOMER,
+                MARKETED_BY,
+                MARKETED_DATE,
+                BRANCH_ID,
+                ACQUISITION_STATUS,
+                UPLOADED_DATE,
+                CONVERTED_DATE,
+                REMARKS
+            )
+            VALUES
+            (
+                :Country,
+                :CompanyName,
+                :ProspectName,
+                :ContactPerson,
+                :ProspectType,
+                :Funded,
+                :Address,
+                :State,
+                :Region,
+                :Phone,
+                :Email,
+                :Industry,
+                'No',
+                :MarketedBy,
+                :MarketedDate,
+                :BranchId,
+                :AcquisitionStatus,
+                SYSDATE,
+                NULL,
+                :Remarks
+            )
+            RETURNING PROSPECT_ID INTO :NewProspectId
+            """;
+
+        const string updateStageSql = """
+            UPDATE U360PROSPECT.PROSPECT_UPLOAD_STAGE
+            SET
+                VALIDATION_STATUS = 'TRANSFERRED',
+                VALIDATION_MESSAGE = 'Transferred to PROSPECT.',
+                PROSPECT_ID = :ProspectId,
+                TRANSFER_DATE = SYSDATE
+            WHERE STAGE_ID = :StageId
+              AND BATCH_ID = :BatchId
+              AND VALIDATION_STATUS = 'VALID'
+            """;
+
+        int transferred = 0;
+        int duplicates = 0;
+
+        foreach (var row in validRows)
+        {
+            var key = (
+                NormalizeKeyPart(row.Country),
+                NormalizeKeyPart(row.CompanyName),
+                NormalizeKeyPart(row.ProspectName),
+                NormalizeKeyPart(row.BranchId));
+
+            if (!existingKeys.Add(key))
+            {
+                const string duplicateSql = """
+                    UPDATE U360PROSPECT.PROSPECT_UPLOAD_STAGE
+                    SET
+                        VALIDATION_STATUS = 'DUPLICATE',
+                        VALIDATION_MESSAGE =
+                            'Duplicate prospect already exists.'
+                    WHERE STAGE_ID = :StageId
+                      AND BATCH_ID = :BatchId
+                      AND VALIDATION_STATUS = 'VALID'
+                    """;
+
+                await using var duplicateCommand =
+                    new OracleCommand(duplicateSql, connection)
+                    {
+                        BindByName = true,
+                        Transaction = transaction
+                    };
+
+                duplicateCommand.Parameters.Add(
+                    "StageId", OracleDbType.Int64).Value = row.StageId;
+
+                duplicateCommand.Parameters.Add(
+                    "BatchId", OracleDbType.Int64).Value = batchId;
+
+                await duplicateCommand.ExecuteNonQueryAsync();
+
+                duplicates++;
+                continue;
+            }
+
+            await using var insertCommand =
+                new OracleCommand(insertSql, connection)
+                {
+                    BindByName = true,
+                    Transaction = transaction
+                };
+
+            void AddString(
+                string name,
+                string? value,
+                int size)
+            {
+                insertCommand.Parameters.Add(
+                    name,
+                    OracleDbType.Varchar2,
+                    size).Value =
+                    (object?)value ?? DBNull.Value;
+            }
+
+            AddString("Country", row.Country, 20);
+            AddString("CompanyName", row.CompanyName, 4000);
+            AddString("ProspectName", row.ProspectName, 4000);
+            AddString("ContactPerson", row.ContactPerson, 800);
+            AddString("ProspectType", row.ProspectType, 4000);
+            AddString("Funded", row.Funded ?? "No", 15);
+            AddString("Address", row.Address, 4000);
+            AddString("State", row.State, 4000);
+            AddString("Region", row.Region, 4000);
+            AddString("Phone", row.Phone, 4000);
+            AddString("Email", row.Email, 4000);
+            AddString("Industry", row.Industry, 4000);
+            AddString("MarketedBy", row.MarketedBy, 100);
+            AddString("BranchId", row.BranchId, 30);
+            AddString(
+                "AcquisitionStatus",
+                string.IsNullOrWhiteSpace(row.AcquisitionStatus)
+                    ? "New"
+                    : row.AcquisitionStatus,
+                30);
+            AddString("Remarks", row.Remarks, 1000);
+
+            insertCommand.Parameters.Add(
+                "MarketedDate",
+                OracleDbType.Date).Value =
+                row.MarketedDate.HasValue
+                    ? (object)row.MarketedDate.Value
+                    : DBNull.Value;
+
+            var idParameter = insertCommand.Parameters.Add(
+                "NewProspectId",
+                OracleDbType.Decimal);
+
+            idParameter.Direction =
+                System.Data.ParameterDirection.Output;
+
+            await insertCommand.ExecuteNonQueryAsync();
+
+            var prospectId =
+    ((Oracle.ManagedDataAccess.Types.OracleDecimal)idParameter.Value).Value;
+
+            await using var updateCommand =
+                new OracleCommand(updateStageSql, connection)
+                {
+                    BindByName = true,
+                    Transaction = transaction
+                };
+
+            updateCommand.Parameters.Add(
+                "ProspectId",
+                OracleDbType.Varchar2,
+                30).Value = prospectId.ToString();
+
+            updateCommand.Parameters.Add(
+                "StageId",
+                OracleDbType.Int64).Value = row.StageId;
+
+            updateCommand.Parameters.Add(
+                "BatchId",
+                OracleDbType.Int64).Value = batchId;
+
+            int updated = await updateCommand.ExecuteNonQueryAsync();
+
+            if (updated != 1)
+            {
+                throw new InvalidOperationException(
+                    $"Could not mark stage row {row.StageId} as transferred.");
+            }
+
+            transferred++;
+        }
+
+        const string updateBatchSql = """
+            UPDATE U360PROSPECT.PROSPECT_UPLOAD_BATCH
+            SET BATCH_STATUS =
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+                        WHERE BATCH_ID = :BatchId
+                          AND VALIDATION_STATUS = 'VALID'
+                    )
+                    THEN 'PARTIALLY TRANSFERRED'
+                    ELSE 'TRANSFERRED'
+                END
+            WHERE BATCH_ID = :BatchId
+            """;
+
+        await using (var command =
+            new OracleCommand(updateBatchSql, connection)
+            {
+                BindByName = true,
+                Transaction = transaction
+            })
+        {
+            command.Parameters.Add(
+                "BatchId", OracleDbType.Int64).Value = batchId;
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        transaction.Commit();
+
+        return (transferred, duplicates);
+    }
+    catch
+    {
+        try
+        {
+            transaction.Rollback();
+        }
+        catch
+        {
+            // Preserve the original database error.
+        }
+
+        throw;
+    }
+}
+
+
+public async Task<List<ProspectUploadStage>> GetUploadStageRowsAsync(
+    long batchId)
+{
+    const string sql = """
+        SELECT
+            STAGE_ID,
+            BATCH_ID,
+            COUNTRY,
+            COMPANY_NAME,
+            PROSPECT_NAME,
+            CONTACT_PERSON,
+            PROSPECT_TYPE,
+            INDUSTRY,
+            ADDRESS,
+            STATE,
+            REGION,
+            PHONE,
+            EMAIL,
+            REMARKS,
+            BRANCH_ID,
+            FUNDED,
+            MARKETED_BY,
+            MARKETED_DATE,
+            ACQUISITION_STATUS,
+            VALIDATION_STATUS,
+            VALIDATION_MESSAGE,
+            MATCHED_ACCOUNT_NAME,
+            MATCHED_CUSTOMER_ID,
+            PROSPECT_ID,
+            TRANSFER_DATE
+        FROM U360PROSPECT.PROSPECT_UPLOAD_STAGE
+        WHERE BATCH_ID = :BatchId
+        ORDER BY STAGE_ID
+        """;
+
+    var rows = new List<ProspectUploadStage>();
+
+    await using var connection =
+        _connectionFactory.CreateConnection();
+
+    await connection.OpenAsync();
+
+    await using var command =
+        new OracleCommand(sql, connection);
+
+    command.BindByName = true;
+
+    command.Parameters.Add(
+        "BatchId",
+        OracleDbType.Int64).Value = batchId;
+
+    await using var reader =
+        await command.ExecuteReaderAsync();
+
+    while (await reader.ReadAsync())
+    {
+        rows.Add(new ProspectUploadStage
+        {
+            StageId = Convert.ToInt64(reader["STAGE_ID"]),
+            BatchId = Convert.ToInt64(reader["BATCH_ID"]),
+            Country = reader["COUNTRY"]?.ToString() ?? "",
+            CompanyName = reader["COMPANY_NAME"]?.ToString() ?? "",
+            ProspectName = reader["PROSPECT_NAME"]?.ToString() ?? "",
+            ContactPerson = reader["CONTACT_PERSON"] == DBNull.Value
+                ? null : reader["CONTACT_PERSON"].ToString(),
+            ProspectType = reader["PROSPECT_TYPE"]?.ToString() ?? "",
+            Industry = reader["INDUSTRY"] == DBNull.Value
+                ? null : reader["INDUSTRY"].ToString(),
+            Address = reader["ADDRESS"] == DBNull.Value
+                ? null : reader["ADDRESS"].ToString(),
+            State = reader["STATE"] == DBNull.Value
+                ? null : reader["STATE"].ToString(),
+            Region = reader["REGION"] == DBNull.Value
+                ? null : reader["REGION"].ToString(),
+            Phone = reader["PHONE"] == DBNull.Value
+                ? null : reader["PHONE"].ToString(),
+            Email = reader["EMAIL"] == DBNull.Value
+                ? null : reader["EMAIL"].ToString(),
+            Remarks = reader["REMARKS"] == DBNull.Value
+                ? null : reader["REMARKS"].ToString(),
+                        BranchId = reader["BRANCH_ID"] == DBNull.Value
+                ? null : reader["BRANCH_ID"].ToString(),
+            Funded = reader["FUNDED"] == DBNull.Value
+                ? null : reader["FUNDED"].ToString(),
+            MarketedBy = reader["MARKETED_BY"] == DBNull.Value
+                ? null : reader["MARKETED_BY"].ToString(),
+            MarketedDate = reader["MARKETED_DATE"] == DBNull.Value
+                ? null : Convert.ToDateTime(reader["MARKETED_DATE"]),
+            AcquisitionStatus =
+                reader["ACQUISITION_STATUS"] == DBNull.Value
+                    ? "New"
+                    : reader["ACQUISITION_STATUS"].ToString() ?? "New",
+
+            ValidationStatus =
+                reader["VALIDATION_STATUS"]?.ToString() ?? "PENDING",
+            ValidationMessage = reader["VALIDATION_MESSAGE"] == DBNull.Value
+                ? null : reader["VALIDATION_MESSAGE"].ToString(),
+            MatchedAccountName = reader["MATCHED_ACCOUNT_NAME"] == DBNull.Value
+                ? null : reader["MATCHED_ACCOUNT_NAME"].ToString(),
+            MatchedCustomerId = reader["MATCHED_CUSTOMER_ID"] == DBNull.Value
+                ? null : reader["MATCHED_CUSTOMER_ID"].ToString(),
+            ProspectId = reader["PROSPECT_ID"] == DBNull.Value
+                ? null : reader["PROSPECT_ID"].ToString(),
+            TransferDate = reader["TRANSFER_DATE"] == DBNull.Value
+                ? null : Convert.ToDateTime(reader["TRANSFER_DATE"])
+        });
+    }
+
+    return rows;
+}
+
+
+
+ // =========================================================
 // UPDATE
 // =========================================================
 public async Task UpdateAsync(Prospect prospect)
@@ -1025,6 +2121,7 @@ public async Task UpdateAsync(Prospect prospect)
             COUNTRY = :Country,
             COMPANY_NAME = :CompanyName,
             PROSPECT_NAME = :ProspectName,
+             CONTACT_PERSON = :ContactPerson,
             PROSPECT_TYPE = :ProspectType,
             ADDRESS = :Address,
             STATE = :State,
@@ -1037,7 +2134,7 @@ public async Task UpdateAsync(Prospect prospect)
             BRANCH_ID = :BranchId,
             ACQUISITION_STATUS = :AcquisitionStatus,
             REMARKS = :Remarks
-        WHERE ROWID = CHARTOROWID(:Id)
+        WHERE PROSPECT_ID = TO_NUMBER(:Id)
         """;
 
     await using var connection =
@@ -1064,6 +2161,9 @@ public async Task UpdateAsync(Prospect prospect)
         command,
         ":ProspectName",
         prospect.ProspectName);
+
+    AddStringParameter(command, ":ContactPerson",
+        prospect.ContactPerson);
 
     AddStringParameter(
         command,
@@ -1160,7 +2260,7 @@ public async Task UpdateAsync(Prospect prospect)
             UBA_CUSTOMER = 'Yes',
             ACQUISITION_STATUS = 'Converted',
             CONVERTED_DATE = SYSDATE
-        WHERE ROWID = CHARTOROWID(:Id)
+        WHERE PROSPECT_ID = TO_NUMBER(:Id)
         """;
 
     await using var connection =
@@ -1206,7 +2306,7 @@ public async Task<string?> VerifyAndConvertToCustomerAsync(
                 UBA_CUSTOMER,
                 ACQUISITION_STATUS
             FROM U360PROSPECT.PROSPECT
-            WHERE ROWID = CHARTOROWID(:Id)
+            WHERE PROSPECT_ID = TO_NUMBER(:Id)
             FOR UPDATE
             """;
 
@@ -1423,7 +2523,7 @@ public async Task<string?> VerifyAndConvertToCustomerAsync(
                 DATE_LAST_MODIFIED = :DateLastModified,
                 SCHM_CODE = :SchmCode,
                 CONVERTED_BY = :ConvertedBy
-            WHERE ROWID = CHARTOROWID(:Id)
+            WHERE PROSPECT_ID = TO_NUMBER(:Id)
               AND NVL(UBA_CUSTOMER, 'No') <> 'Yes'
               AND NVL(ACQUISITION_STATUS, 'New') <> 'Converted'
             """;
@@ -1539,7 +2639,7 @@ public async Task<string?> VerifyAndConvertToCustomerAsync(
     {
         const string sql = """
             DELETE FROM U360PROSPECT.PROSPECT
-            WHERE ROWID = CHARTOROWID(:Id)
+            WHERE PROSPECT_ID = TO_NUMBER(:Id)
             """;
 
         await using var connection =
@@ -1680,10 +2780,11 @@ public async Task<List<Prospect>> GetAllForDownloadAsync(
     // =====================================================
     var sql = $"""
         SELECT
-            ROWID AS ROW_ID,
+            PROSPECT_ID AS PROSPECT_ID,
             COUNTRY,
             COMPANY_NAME,
             PROSPECT_NAME,
+            CONTACT_PERSON,
             PROSPECT_TYPE,
             FUNDED,
             ADDRESS,
@@ -1761,7 +2862,7 @@ public async Task<bool> ExistsAsync(
     if (!string.IsNullOrWhiteSpace(id))
     {
         sql += """
-            AND ROWID <> CHARTOROWID(:Id)
+            AND PROSPECT_ID <> TO_NUMBER(:Id)
             """;
     }
 
@@ -2203,9 +3304,7 @@ public async Task<List<BranchPerformance>>
     var sql = $"""
         SELECT
             TRIM(BRANCH_ID) AS BRANCH_ID,
-
             COUNT(*) AS TOTAL_PROSPECTS,
-
             SUM(
                 CASE
                     WHEN UBA_CUSTOMER = 'Yes'
@@ -2213,13 +3312,9 @@ public async Task<List<BranchPerformance>>
                     ELSE 0
                 END
             ) AS CONVERTED_CUSTOMERS
-
         FROM U360PROSPECT.PROSPECT
-
         {whereClause}
-
         GROUP BY TRIM(BRANCH_ID)
-
         ORDER BY TOTAL_PROSPECTS DESC
         """;
 
@@ -2368,9 +3463,7 @@ public async Task<List<BranchPerformance>>
     var sql = $"""
         SELECT
             TRIM(MARKETED_BY) AS MARKETER,
-
             COUNT(*) AS TOTAL_PROSPECTS,
-
             SUM(
                 CASE
                     WHEN UBA_CUSTOMER = 'Yes'
@@ -2378,13 +3471,9 @@ public async Task<List<BranchPerformance>>
                     ELSE 0
                 END
             ) AS CONVERTED_CUSTOMERS
-
         FROM U360PROSPECT.PROSPECT
-
         {whereClause}
-
         GROUP BY TRIM(MARKETED_BY)
-
         ORDER BY TOTAL_PROSPECTS DESC
         """;
 
@@ -2459,10 +3548,13 @@ public async Task<List<BranchPerformance>>
     {
     return new Prospect
     {
-        Id = GetString(reader, "ROW_ID"),
+        Id = Convert.ToString(
+        reader["PROSPECT_ID"],
+        System.Globalization.CultureInfo.InvariantCulture),
         Country = GetString(reader, "COUNTRY") ?? string.Empty,
         CompanyName = GetString(reader, "COMPANY_NAME") ?? string.Empty,
         ProspectName = GetString(reader, "PROSPECT_NAME") ?? string.Empty,
+	ContactPerson = GetString(reader, "CONTACT_PERSON"),
         ProspectType = GetString(reader, "PROSPECT_TYPE") ?? string.Empty,
 	Funded = GetString(reader, "FUNDED"),
         Address = GetString(reader, "ADDRESS"),
